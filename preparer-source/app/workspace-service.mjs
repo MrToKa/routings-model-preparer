@@ -298,6 +298,10 @@ export async function createWorkspaceService(options = {}) {
       res.writeHead(200, { 'Content-Type': name.endsWith('.html') ? 'text/html; charset=utf-8' : name.endsWith('.mjs') ? 'text/javascript; charset=utf-8' : 'text/css; charset=utf-8', 'Content-Length': bytes.length, 'Cache-Control': 'no-store' }); res.end(bytes); return;
     }
     if (route === '/api/session/login' && req.method === 'POST') { const input = exact(await json(req), ['email', 'password']); send(res, 200, await security.login(req, res, input)); return; }
+    if (route === '/api/session/handoff' && req.method === 'POST') {
+      const input = exact(await json(req), ['token']); if (Object.keys(input).length !== 1) bad('INVALID_REQUEST');
+      send(res, 200, await security.adoptLogin(req, res, input.token)); return;
+    }
     if (route === '/api/session' && req.method === 'GET') {
       try { const auth = await security.authenticate(req); send(res, 200, { authenticated: true, user: auth.user, csrfToken: csrf, settings: await security.getSettings(auth), autodesk: access }); }
       catch (error) { if (error.code !== 'AUTH_REQUIRED' && error.code !== 'ENGINEER_REQUIRED') throw error; send(res, 200, { authenticated: false, csrfToken: csrf }); }

@@ -174,6 +174,11 @@ export async function createWorkspaceSecurity({ directory, wfcOrigin, publicOrig
     if (!plain(project) || project.id !== projectId || project.canEdit !== true) fail('PROJECT_FORBIDDEN', 403);
     return { id: project.id, name: String(project.name || '').slice(0, 300), projectNumber: String(project.projectNumber || '').slice(0, 100), canEdit: true };
   }
+  async function establishSession(req, res, token, user, lifetimeSeconds) {
+    const id = randomBytes(32).toString('base64url'), createdAt = now(), expiresAt = createdAt + Math.min(MAX_SESSION_MS, lifetimeSeconds * 1000), previous = sessionId(req);
+    await mutate(value => { for (const [key, session] of Object.entries(value.sessions)) if (session.expiresAt <= createdAt || key === previous) delete value.sessions[key]; if (Object.keys(value.sessions).length >= 1000) fail('WFC_UNAVAILABLE', 503); value.sessions[hash(id)] = { token, createdAt, expiresAt }; });
+    setCookie(res, id, expiresAt); return { user, expiresAt: new Date(expiresAt).toISOString() };
+  }
   return Object.freeze({
     async login(req, res, input) {
       if (!plain(input) || Object.keys(input).sort().join(',') !== 'email,password' || typeof input.email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email) || input.email.length > 254 || typeof input.password !== 'string' || !input.password.length || input.password.length > 1024) fail('AUTH_INVALID', 401);
@@ -182,9 +187,12 @@ export async function createWorkspaceSecurity({ directory, wfcOrigin, publicOrig
       const reply = await responseJson(response);
       if (typeof reply.token !== 'string' || !reply.token || reply.token.length > 16384 || /[\x00-\x20\x7f]/.test(reply.token) || !Number.isSafeInteger(reply.expiresInSeconds) || reply.expiresInSeconds < 1) fail('WFC_UNAVAILABLE', 503);
       const user = await currentUser(reply.token); engineer(user);
-      const id = randomBytes(32).toString('base64url'), createdAt = now(), expiresAt = createdAt + Math.min(MAX_SESSION_MS, reply.expiresInSeconds * 1000), previous = sessionId(req);
-      await mutate(value => { for (const [key, session] of Object.entries(value.sessions)) if (session.expiresAt <= createdAt || key === previous) delete value.sessions[key]; if (Object.keys(value.sessions).length >= 1000) fail('WFC_UNAVAILABLE', 503); value.sessions[hash(id)] = { token: reply.token, createdAt, expiresAt }; });
-      setCookie(res, id, expiresAt); return { user, expiresAt: new Date(expiresAt).toISOString() };
+      return establishSession(req, res, reply.token, user, reply.expiresInSeconds);
+    },
+    async adoptLogin(req, res, token) {
+      if (typeof token !== 'string' || !token || token.length > 16384 || /[\x00-\x20\x7f]/.test(token)) fail('AUTH_INVALID', 401);
+      const user = await currentUser(token); engineer(user);
+      return establishSession(req, res, token, user, MAX_SESSION_MS / 1000);
     },
     authenticate: req => authenticateId(sessionId(req)),
     async logout(req, res) { const id = sessionId(req); if (id && state.sessions[id]) await mutate(value => { delete value.sessions[id]; }); setCookie(res, '', 0); },

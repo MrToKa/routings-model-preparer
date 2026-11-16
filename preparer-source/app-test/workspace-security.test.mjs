@@ -52,6 +52,33 @@ test('login uses current WFC database role and refuses bad credentials or noneng
   s.control.role = 'engineer'; const loggedIn = await s.login(); assert.equal(loggedIn.result.user.role, 'engineer'); assert.equal(Object.hasOwn(loggedIn.result, 'token'), false); assert.match(loggedIn.cookie, /HttpOnly; SameSite=Strict;/); assert.match(loggedIn.cookie, /; Secure$/);
 });
 
+test('handoff reuses encrypted session format, preserves APS settings, rotates the cookie and expires after eight hours', async t => {
+  const s = await setup(t, { seed: true, control: { role: 'admin' } });
+  await s.login(); const previous = s.req(), settings = s.security.privateSettings(), headers = {};
+  const result = await s.security.adoptLogin(s.req(), { setHeader: (name, value) => { headers[name] = value; } }, s.token);
+  assert.equal(result.user.id, USER); assert.equal(result.user.isAdmin, true);
+  assert.equal(Date.parse(result.expiresAt) - s.control.now, 8 * 60 * 60 * 1000);
+  assert.match(headers['Set-Cookie'], /^preparer_session=[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; SameSite=Strict; Max-Age=28800; Secure$/);
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE|token|password/);
+  await assert.rejects(s.security.authenticate(previous), errorCode('AUTH_REQUIRED', 401));
+  s.cookie = headers['Set-Cookie'].split(';')[0]; s.security = await s.create();
+  assert.equal((await s.auth()).user.isAdmin, true); assert.deepEqual(s.security.privateSettings(), settings);
+  await s.security.logout(s.req(), { setHeader() {} }); await assert.rejects(s.auth(), errorCode('AUTH_REQUIRED', 401));
+});
+
+test('handoff refuses malformed, revoked and nonengineer tokens using current WFC authority', async t => {
+  const s = await setup(t), res = { setHeader() { assert.fail('refused handoff must not issue a cookie'); } };
+  for (const token of [undefined, null, 1, '', 'a b', 'a\nb', 'x'.repeat(16385)]) await assert.rejects(s.security.adoptLogin(s.req(), res, token), errorCode('AUTH_INVALID', 401));
+  assert.equal(s.calls.length, 0);
+  s.control.revoked = true; await assert.rejects(s.security.adoptLogin(s.req(), res, s.token), errorCode('AUTH_REQUIRED', 401));
+  s.control.revoked = false; s.control.role = 'basic'; await assert.rejects(s.security.adoptLogin(s.req(), res, s.token), errorCode('ENGINEER_REQUIRED', 403));
+  s.control.role = 'engineer'; const headers = {};
+  const result = await s.security.adoptLogin(s.req(), { setHeader: (name, value) => { headers[name] = value; } }, s.token);
+  assert.equal(result.user.role, 'engineer'); assert.equal(result.user.isAdmin, false);
+  s.cookie = headers['Set-Cookie'].split(';')[0]; s.control.revoked = true;
+  await assert.rejects(s.auth(), errorCode('AUTH_REQUIRED', 401));
+});
+
 test('opaque cookie and encrypted server session survive restart; password and token never leave safe login response', async t => {
   const s = await setup(t); const login = await s.login();
   assert.doesNotMatch(JSON.stringify(login.result), /PRIVATE|token|password/); assert.doesNotMatch(s.cookie, /PRIVATE/);
