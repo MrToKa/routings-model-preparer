@@ -16,6 +16,7 @@ export function canonical(value) {
 export const digest = value => createHash('sha256').update(canonical(value)).digest('hex');
 export function inside(root, target) { const rel = path.relative(path.resolve(root), path.resolve(target)); return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel)); }
 const samePath = (a, b) => process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b);
+const LINUX_BOOT_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 export async function safePath(value, { directory = false, create = false } = {}) {
   if (typeof value !== 'string' || !path.isAbsolute(value) || /(^|[\\/])\.env(?:[.\\/]|$)/i.test(value)) bad('UNSAFE_PATH');
   const target = path.resolve(value), root = path.parse(target).root;
@@ -49,7 +50,7 @@ export async function removeOwned(root, target) {
   try { await safePath(target, { directory: true }); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
   await fs.rm(target, { recursive: true, force: true });
 }
-export async function createJournal(root, { instanceId = null } = {}) {
+export async function createJournal(root, { instanceId = null, recoverPreviousBoot = false } = {}) {
   if (instanceId !== null) uuid(instanceId);
   await safePath(root, { directory: true, create: true });
   const lifecycle = path.join(root, '.service-owner.mutex');
@@ -93,8 +94,17 @@ export async function createJournal(root, { instanceId = null } = {}) {
       const existing = await fs.readFile(lock, 'utf8');
       let owner; try { owner = JSON.parse(existing); } catch { bad('LOCK_BUSY', 409); }
       if (owner.hostname !== os.hostname() || !UUID.test(owner.nonce) || !Number.isInteger(owner.pid) || owner.pid < 1) bad('LOCK_BUSY', 409);
-      if (processIdentity && (!owner.processIdentity || owner.processIdentity.bootId !== processIdentity.bootId || owner.processIdentity.pidNamespace !== processIdentity.pidNamespace || !/^\d+$/.test(owner.processIdentity.startTicks || ''))) bad('LOCK_BUSY', 409);
-      try { process.kill(owner.pid, 0); bad('LOCK_BUSY', 409); } catch (error) { if (error.code !== 'ESRCH') throw error; }
+      const previousIdentity = owner.processIdentity;
+      // A Linux process cannot survive a kernel reboot. Keep requiring proof
+      // of death for owners from the current boot, including other namespaces.
+      const previousBoot = recoverPreviousBoot && instanceId !== null && owner.instanceId === instanceId
+        && LINUX_BOOT_ID.test(processIdentity?.bootId) && LINUX_BOOT_ID.test(previousIdentity?.bootId)
+        && /^pid:\[\d+\]$/.test(previousIdentity.pidNamespace) && /^\d+$/.test(previousIdentity.startTicks)
+        && previousIdentity.bootId !== processIdentity.bootId;
+      if (!previousBoot) {
+        if (processIdentity && (!previousIdentity || previousIdentity.bootId !== processIdentity.bootId || previousIdentity.pidNamespace !== processIdentity.pidNamespace || !/^\d+$/.test(previousIdentity.startTicks || ''))) bad('LOCK_BUSY', 409);
+        try { process.kill(owner.pid, 0); bad('LOCK_BUSY', 409); } catch (error) { if (error.code !== 'ESRCH') throw error; }
+      }
       const after = (await safePath(lock)).stat, readback = JSON.parse(await fs.readFile(lock, 'utf8'));
       if (before.ino !== after.ino || before.dev !== after.dev || readback.nonce !== owner.nonce) bad('LOCK_BUSY', 409);
       await fs.unlink(lock);

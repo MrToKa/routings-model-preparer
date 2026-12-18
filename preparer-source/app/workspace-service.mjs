@@ -57,7 +57,10 @@ async function boundedJSON(response) {
 export async function createWorkspaceService(options = {}) {
   const config = options.config || options.configuration || readConfiguration(options.env);
   if (!config.wfcOrigin) bad('INVALID_REQUEST');
-  const journal = await createJournal(path.join(config.dataDirectory, 'workspace-journal'), { instanceId: config.instanceId || null });
+  const journal = await createJournal(path.join(config.dataDirectory, 'workspace-journal'), {
+    instanceId: config.instanceId || null,
+    recoverPreviousBoot: true,
+  });
   let security;
   try {
     security = await createWorkspaceSecurity({ directory: path.join(config.dataDirectory, 'workspace-private'), wfcOrigin: config.wfcOrigin,
